@@ -25,9 +25,9 @@ object runHS_FkNN extends Serializable {
 
     var logger = Logger.getLogger(this.getClass())
 
-    if (arg.length < 6) {
+    if (arg.length < 7) {
       logger.error("=> wrong parameters number")
-      System.err.println("Parameters \n\t<path-to-header>\n\t<path-to-train>\n\t<path-to-test>\n\t<number-of-neighbors>\n\t<number-of-partition>\n\t<satege = ''GAHS-Memb'' or ''LHS-Memb'' or ''classification''>\n\t<path-to-output>")
+      System.err.println("Parameters \n\t<path-to-header>\n\t<path-to-train>\n\t<path-to-test>\n\t<number-of-neighbors>\n\t<number-of-partition>\n\t<stage = ''GAHS-Memb'' or ''LHS-Memb'' or ''classification''>\n\t<path-to-output>")
       System.exit(1)
     }
 
@@ -35,9 +35,41 @@ object runHS_FkNN extends Serializable {
     val pathHeader = arg(0)
     val pathTrain = arg(1)
     val pathTest = arg(2)
-    val K = arg(3).toInt
-    val numPartition = arg(4).toInt
+
+    val K = try {
+      arg(3).toInt
+    } catch {
+      case _: NumberFormatException =>
+        logger.error("=> number-of-neighbors must be a positive integer")
+        System.exit(1)
+        0
+    }
+    if (K <= 0) {
+      logger.error("=> number-of-neighbors must be a positive integer")
+      System.exit(1)
+    }
+
+    val numPartition = try {
+      arg(4).toInt
+    } catch {
+      case _: NumberFormatException =>
+        logger.error("=> number-of-partition must be a positive integer")
+        System.exit(1)
+        0
+    }
+    if (numPartition <= 0) {
+      logger.error("=> number-of-partition must be a positive integer")
+      System.exit(1)
+    }
+
     val stage = arg(5)
+    val validStages = Set("GAHS-Memb", "LHS-Memb", "classification")
+    if (!validStages.contains(stage)) {
+      logger.error("=> invalid stage parameter: " + stage)
+      System.err.println("Options: GAHS-Memb or LHS-Memb or classification")
+      System.exit(1)
+    }
+
     val pathOutput = arg(6)
 
     //Clean pathOutput for set the jobName

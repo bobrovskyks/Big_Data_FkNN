@@ -32,7 +32,17 @@ class KeelParser extends Serializable {
    * @param str string to parser
    */
   def getLabels(str: String): Array[String] = {
-    var result = str.substring(str.indexOf("{") + 1, str.indexOf("}")).replaceAll(" ", "").split(",")
+    val openBrace = str.indexOf("{")
+    val closeBrace = str.indexOf("}")
+    if (openBrace < 0 || closeBrace < 0 || closeBrace <= openBrace) {
+      throw new IllegalArgumentException(
+        s"Cannot parse labels from line: '$str'. Expected format containing '{label1, label2, ...}'.")
+    }
+    val result = str.substring(openBrace + 1, closeBrace).replaceAll(" ", "").split(",")
+    if (result.isEmpty || (result.length == 1 && result(0).isEmpty)) {
+      throw new IllegalArgumentException(
+        s"No labels found in line: '$str'. Braces are empty.")
+    }
     result
   }
 
@@ -42,10 +52,26 @@ class KeelParser extends Serializable {
    * @param str string to parser
    */
   def getRange(str: String): Array[Double] = {
-    var aux = str.substring(str.indexOf("[") + 1, str.indexOf("]")).replaceAll(" ", "").split(",")
-    var result = new Array[Double](2)
-    result(0) = aux(0).toDouble
-    result(1) = aux(1).toDouble
+    val openBracket = str.indexOf("[")
+    val closeBracket = str.indexOf("]")
+    if (openBracket < 0 || closeBracket < 0 || closeBracket <= openBracket) {
+      throw new IllegalArgumentException(
+        s"Cannot parse range from line: '$str'. Expected format containing '[min, max]'.")
+    }
+    val aux = str.substring(openBracket + 1, closeBracket).replaceAll(" ", "").split(",")
+    if (aux.length < 2) {
+      throw new IllegalArgumentException(
+        s"Range must contain two values [min, max], but found ${aux.length} value(s) in line: '$str'.")
+    }
+    val result = new Array[Double](2)
+    try {
+      result(0) = aux(0).toDouble
+      result(1) = aux(1).toDouble
+    } catch {
+      case e: NumberFormatException =>
+        throw new IllegalArgumentException(
+          s"Cannot parse numeric range values from '${aux(0)}' and '${aux(1)}' in line: '$str'.", e)
+    }
     result
   }
 
@@ -70,6 +96,12 @@ class KeelParser extends Serializable {
         className = linesHeader(i).split(" ")(1).toUpperCase()
       }
     } //end for
+
+    if (numFeatures == 0) {
+      throw new IllegalArgumentException(
+        s"Could not determine number of features from header file '$file'. " +
+        "No @INPUTS line found in the header.")
+    }
 
     //Calculate transformation to normalize and erase categorical features
     conv = new Array[Map[String, Double]](numFeatures)
@@ -130,22 +162,54 @@ class KeelParser extends Serializable {
    * @param line The string to be parsed
    */
   def parserToDouble(line: String): Array[Double] = {
+    if (conv == null) {
+      throw new IllegalStateException(
+        "Parser has not been initialized. Call calculateParserFromHeader before parsing data.")
+    }
     val size = conv.length
     var result: Array[Double] = new Array[Double](size)
 
     //Change the line to Array[String]
     val auxArray = line.split(",")
+    if (auxArray.length < size) {
+      throw new IllegalArgumentException(
+        s"Data line has ${auxArray.length} fields but expected at least $size. Line: '${line.take(100)}'.")
+    }
 
     //Iterate over the array parsing to double each element with the knowlegde of the header
     for (i <- 0 to size - 1) {
-      if (auxArray(i) == "?") {
+      if (auxArray(i).trim == "?") {
         result(i) = -1
-      } else if (conv(i).contains("min") && conv(i).contains("max") && (conv(i).size == 2)) { //If dictionary have like key (only) min and max is real or integer, else, categorical
-        result(i) = (auxArray(i).toDouble - conv(i).get("min").get) / (conv(i).get("max").get - conv(i).get("min").get)
+      } else if (conv(i).contains("min") && conv(i).contains("max") && (conv(i).size == 2)) {
+        val minVal = conv(i).getOrElse("min", throw new IllegalStateException(
+          s"Missing 'min' key in conversion map for feature $i."))
+        val maxVal = conv(i).getOrElse("max", throw new IllegalStateException(
+          s"Missing 'max' key in conversion map for feature $i."))
+        val range = maxVal - minVal
+        if (range == 0.0) {
+          result(i) = 0.0
+        } else {
+          try {
+            result(i) = (auxArray(i).trim.toDouble - minVal) / range
+          } catch {
+            case e: NumberFormatException =>
+              throw new IllegalArgumentException(
+                s"Cannot parse numeric value '${auxArray(i).trim}' for feature $i in line: '${line.take(100)}'.", e)
+          }
+        }
       } else if (conv(i).contains("no-bound")) {
-        result(i) = auxArray(i).toDouble
+        try {
+          result(i) = auxArray(i).trim.toDouble
+        } catch {
+          case e: NumberFormatException =>
+            throw new IllegalArgumentException(
+              s"Cannot parse numeric value '${auxArray(i).trim}' for feature $i in line: '${line.take(100)}'.", e)
+        }
       } else {
-        result(i) = conv(i).get(auxArray(i)).get
+        result(i) = conv(i).getOrElse(auxArray(i).trim,
+          throw new IllegalArgumentException(
+            s"Unknown categorical value '${auxArray(i).trim}' for feature $i. " +
+            s"Known values: ${conv(i).keys.mkString(", ")}. Line: '${line.take(100)}'."))
       }
     }
 

@@ -3,7 +3,6 @@ package org.apache.spark.ml.HS_FkNN
 import breeze.linalg._
 import org.apache.spark.ml.HS_FkNN.HS_FkNN._
 import org.apache.spark.ml.linalg.{ Vector, Vectors }
-import org.apache.spark.util.random.XORShiftRandom
 
 import scala.collection.mutable
 
@@ -163,27 +162,20 @@ object MetricTree {
     } else if (size <= leafSize) {
       Leaf(data)
     } else {
-      val rand = new XORShiftRandom(seed)
-      val randomPivot = data(rand.nextInt(size)).vector
-      val leftPivot = data.maxBy(v => randomPivot.fastSquaredDistance(v.vector)).vector
-      if (leftPivot == randomPivot) {
-        // all points are identical (or only one point left)
-        Leaf(data, randomPivot, 0.0)
-      } else {
-        val rightPivot = data.maxBy(v => leftPivot.fastSquaredDistance(v.vector)).vector
-        val pivot = new VectorWithNorm(Vectors.fromBreeze((leftPivot.vector.asBreeze + rightPivot.vector.asBreeze) / 2.0))
-        val radius = math.sqrt(data.map(v => pivot.fastSquaredDistance(v.vector)).max)
-        val (leftPartition, rightPartition) = data.partition {
-          v => leftPivot.fastSquaredDistance(v.vector) < rightPivot.fastSquaredDistance(v.vector)
-        }
-
-        MetricTree(
-          build(leftPartition, leafSize, rand.nextLong()),
-          leftPivot,
-          build(rightPartition, leafSize, rand.nextLong()),
-          rightPivot,
-          pivot,
-          radius)
+      TreeBuilder.selectPivots(data, seed) match {
+        case None =>
+          TreeBuilder.degenerateLeaf(data, seed)
+        case Some(ctx) =>
+          val (leftPartition, rightPartition) = data.partition {
+            v => ctx.leftPivot.fastSquaredDistance(v.vector) < ctx.rightPivot.fastSquaredDistance(v.vector)
+          }
+          MetricTree(
+            build(leftPartition, leafSize, ctx.rand.nextLong()),
+            ctx.leftPivot,
+            build(rightPartition, leafSize, ctx.rand.nextLong()),
+            ctx.rightPivot,
+            ctx.pivot,
+            ctx.radius)
       }
     }
   }
@@ -252,29 +244,23 @@ object SpillTree {
     } else if (size <= leafSize) {
       Leaf(data)
     } else {
-      val rand = new XORShiftRandom(seed)
-      val randomPivot = data(rand.nextInt(size)).vector
-      val leftPivot = data.maxBy(v => randomPivot.fastSquaredDistance(v.vector)).vector
-      if (leftPivot == randomPivot) {
-        Leaf(data, randomPivot, 0.0)
-      } else {
-        val rightPivot = data.maxBy(v => leftPivot.fastSquaredDistance(v.vector)).vector
-        val pivot = new VectorWithNorm(Vectors.fromBreeze((leftPivot.vector.asBreeze + rightPivot.vector.asBreeze) / 2.0))
-        val radius = math.sqrt(data.map(v => pivot.fastSquaredDistance(v.vector)).max)
-        val dataWithDistance = data.map(v =>
-          (v, leftPivot.fastDistance(v.vector), rightPivot.fastDistance(v.vector)))
-        val leftPartition = dataWithDistance.filter { case (_, left, right) => left - right <= tau }.map(_._1)
-        val rightPartition = dataWithDistance.filter { case (_, left, right) => right - left <= tau }.map(_._1)
-
-        SpillTree(
-          build(leftPartition, leafSize, tau, rand.nextLong()),
-          leftPivot,
-          build(rightPartition, leafSize, tau, rand.nextLong()),
-          rightPivot,
-          pivot,
-          radius,
-          tau,
-          leftPartition.size + rightPartition.size - size)
+      TreeBuilder.selectPivots(data, seed) match {
+        case None =>
+          TreeBuilder.degenerateLeaf(data, seed)
+        case Some(ctx) =>
+          val dataWithDistance = data.map(v =>
+            (v, ctx.leftPivot.fastDistance(v.vector), ctx.rightPivot.fastDistance(v.vector)))
+          val leftPartition = dataWithDistance.filter { case (_, left, right) => left - right <= tau }.map(_._1)
+          val rightPartition = dataWithDistance.filter { case (_, left, right) => right - left <= tau }.map(_._1)
+          SpillTree(
+            build(leftPartition, leafSize, tau, ctx.rand.nextLong()),
+            ctx.leftPivot,
+            build(rightPartition, leafSize, tau, ctx.rand.nextLong()),
+            ctx.rightPivot,
+            ctx.pivot,
+            ctx.radius,
+            tau,
+            leftPartition.size + rightPartition.size - size)
       }
     }
   }
@@ -302,42 +288,37 @@ object HybridTree {
     } else if (size <= leafSize) {
       Leaf(data)
     } else {
-      val rand = new XORShiftRandom(seed)
-      val randomPivot = data(rand.nextInt(size)).vector
-      val leftPivot = data.maxBy(v => randomPivot.fastSquaredDistance(v.vector)).vector
-      if (leftPivot == randomPivot) {
-        Leaf(data, randomPivot, 0.0)
-      } else {
-        val rightPivot = data.maxBy(v => leftPivot.fastSquaredDistance(v.vector)).vector
-        val pivot = new VectorWithNorm(Vectors.fromBreeze((leftPivot.vector.asBreeze + rightPivot.vector.asBreeze) / 2.0))
-        val radius = math.sqrt(data.map(v => pivot.fastSquaredDistance(v.vector)).max)
-        lazy val dataWithDistance = data.map(v =>
-          (v, leftPivot.fastDistance(v.vector), rightPivot.fastDistance(v.vector)))
-        lazy val leftPartition = dataWithDistance.filter { case (_, left, right) => left - right <= tau }.map(_._1)
-        lazy val rightPartition = dataWithDistance.filter { case (_, left, right) => right - left <= tau }.map(_._1)
+      TreeBuilder.selectPivots(data, seed) match {
+        case None =>
+          TreeBuilder.degenerateLeaf(data, seed)
+        case Some(ctx) =>
+          lazy val dataWithDistance = data.map(v =>
+            (v, ctx.leftPivot.fastDistance(v.vector), ctx.rightPivot.fastDistance(v.vector)))
+          lazy val leftSpillPartition = dataWithDistance.filter { case (_, left, right) => left - right <= tau }.map(_._1)
+          lazy val rightSpillPartition = dataWithDistance.filter { case (_, left, right) => right - left <= tau }.map(_._1)
 
-        if (rho <= 0.0 || leftPartition.size > size * rho || rightPartition.size > size * rho) {
-          val (leftPartition, rightPartition) = data.partition {
-            v => leftPivot.fastSquaredDistance(v.vector) < rightPivot.fastSquaredDistance(v.vector)
+          if (rho <= 0.0 || leftSpillPartition.size > size * rho || rightSpillPartition.size > size * rho) {
+            val (leftPartition, rightPartition) = data.partition {
+              v => ctx.leftPivot.fastSquaredDistance(v.vector) < ctx.rightPivot.fastSquaredDistance(v.vector)
+            }
+            MetricTree(
+              build(leftPartition, leafSize, tau, rho, ctx.rand.nextLong()),
+              ctx.leftPivot,
+              build(rightPartition, leafSize, tau, rho, ctx.rand.nextLong()),
+              ctx.rightPivot,
+              ctx.pivot,
+              ctx.radius)
+          } else {
+            SpillTree(
+              build(leftSpillPartition, leafSize, tau, rho, ctx.rand.nextLong()),
+              ctx.leftPivot,
+              build(rightSpillPartition, leafSize, tau, rho, ctx.rand.nextLong()),
+              ctx.rightPivot,
+              ctx.pivot,
+              ctx.radius,
+              tau,
+              leftSpillPartition.size + rightSpillPartition.size - size)
           }
-          MetricTree(
-            build(leftPartition, leafSize, tau, rho, rand.nextLong()),
-            leftPivot,
-            build(rightPartition, leafSize, tau, rho, rand.nextLong()),
-            rightPivot,
-            pivot,
-            radius)
-        } else {
-          SpillTree(
-            build(leftPartition, leafSize, tau, rho, rand.nextLong()),
-            leftPivot,
-            build(rightPartition, leafSize, tau, rho, rand.nextLong()),
-            rightPivot,
-            pivot,
-            radius,
-            tau,
-            leftPartition.size + rightPartition.size - size)
-        }
       }
     }
   }

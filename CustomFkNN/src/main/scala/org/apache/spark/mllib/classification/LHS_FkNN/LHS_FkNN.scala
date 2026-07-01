@@ -3,6 +3,7 @@ package org.apache.spark.mllib.classification.LHS_FkNN
 import org.apache.spark.rdd._
 import org.apache.spark.ml.feature.LabeledPoint
 import scala.collection.mutable.ArrayBuffer
+import utils.shared.MembershipUtils
 
 
 class LHS_FkNN(train: RDD[LabeledPoint], k: Int, distanceType: Int, numClass: Int, numFeatures: Int, numPartitionMap: Int) extends Serializable {
@@ -39,19 +40,13 @@ class LHS_FkNN(train: RDD[LabeledPoint], k: Int, distanceType: Int, numClass: In
     val size = instance.length
     var instMembership = new Array[Double](size + numClass)
 
-    // Initialize the membership
-    var membership = new Array[Double](numClass)
-    for (i <- 0 until numClass)
-      membership(i) = 0
+    // Count neighbors per class
+    var neighborCounts = new Array[Double](numClass)
     for (j <- 0 until k)
-      membership(neighs(j)(1).toInt) = membership(neighs(j)(1).toInt) + 1
+      neighborCounts(neighs(j)(1).toInt) = neighborCounts(neighs(j)(1).toInt) + 1
 
-    // Calculate membership
-    for (t <- 0 until numClass)
-      if (label == t)
-        membership(t) = 0.51 + (membership(t) / k.toDouble) * 0.49
-      else
-        membership(t) = (membership(t) / k.toDouble) * 0.49
+    // Calculate membership using shared utility
+    val membership = MembershipUtils.computeMembership(neighborCounts, label, k, numClass)
 
     //New instance to be returned
     var w = 0

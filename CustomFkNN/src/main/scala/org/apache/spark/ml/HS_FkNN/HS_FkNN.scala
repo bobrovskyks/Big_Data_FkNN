@@ -88,6 +88,20 @@ private[ml] trait HS_FkNNModelParams extends Params with HasFeaturesCol with Has
   /** @group getParam */
   def getBufferSize: Double = $(bufferSize)
 
+  protected def appendNeighborColumns(
+      schema: StructType,
+      inputColNames: Array[String],
+      neighborsColName: String,
+      distanceColName: String): StructType = {
+    val auxFeatures = inputColNames.map(c => schema(c))
+    val schemaWithNeighbors = SchemaUtils.appendColumn(schema, neighborsColName, ArrayType(StructType(auxFeatures)))
+    if (distanceColName.isEmpty) {
+      schemaWithNeighbors
+    } else {
+      SchemaUtils.appendColumn(schemaWithNeighbors, distanceColName, ArrayType(DoubleType))
+    }
+  }
+
   private[ml] def transform(data: RDD[Vector], topTree: Broadcast[Tree], subTrees: RDD[Tree]): RDD[(Long, Array[(Row, Double)])] = {
     data.zipWithIndex()
       .flatMap {
@@ -198,14 +212,7 @@ private[ml] trait HS_FkNNParams extends HS_FkNNModelParams with HasSeed {
    */
   protected def validateAndTransformSchema(schema: StructType): StructType = {
     SchemaUtils.checkColumnType(schema, $(featuresCol), new VectorUDT)
-    val auxFeatures = $(inputCols).map(c => schema(c))
-    val schemaWithNeighbors = SchemaUtils.appendColumn(schema, $(neighborsCol), ArrayType(StructType(auxFeatures)))
-
-    if ($(distanceCol).isEmpty) {
-      schemaWithNeighbors
-    } else {
-      SchemaUtils.appendColumn(schemaWithNeighbors, $(distanceCol), ArrayType(DoubleType))
-    }
+    appendNeighborColumns(schema, $(inputCols), $(neighborsCol), $(distanceCol))
   }
 }
 
@@ -267,13 +274,7 @@ class HS_FkNNModel private[ml] (
   }
 
   override def transformSchema(schema: StructType): StructType = {
-    val auxFeatures = $(inputCols).map(c => schema(c))
-    val schemaWithNeighbors = SchemaUtils.appendColumn(schema, $(neighborsCol), ArrayType(StructType(auxFeatures)))
-    if ($(distanceCol).isEmpty) {
-      schemaWithNeighbors
-    } else {
-      SchemaUtils.appendColumn(schemaWithNeighbors, $(distanceCol), ArrayType(DoubleType))
-    }
+    appendNeighborColumns(schema, $(inputCols), $(neighborsCol), $(distanceCol))
   }
 
   override def copy(extra: ParamMap): HS_FkNNModel = {
@@ -319,17 +320,22 @@ class HS_FkNN(override val uid: String) extends Estimator[HS_FkNNModel] with HS_
   def setSeed(value: Long): this.type = set(seed, value)
 
   override def fit(dataset: Dataset[_]): HS_FkNNModel = {
-
-    val rand = new XORShiftRandom($(seed))
-    //prepare data for model estimation
     val data = dataset.selectExpr($(featuresCol), $(inputCols).mkString("struct(", ",", ")"))
       .rdd
       .map(row => new RowWithVector(row.getAs[Vector](0), row.getStruct(1)))
+    fitInternal(data, dataset.count())
+  }
 
-    //sample data to build top-level tree
-    val sampled = data.sample(withReplacement = false, $(topTreeSize).toDouble / dataset.count(), rand.nextLong()).collect()
+  def fitFuzzy(dataset: Dataset[_]): HS_FkNNModel = {
+    val data = dataset.toDF().rdd.map(row => new RowWithVector(row.getAs[Vector](0), Row(row.getAs[Vector](1))))
+    fitInternal(data, dataset.count())
+  }
+
+  private def fitInternal(data: RDD[RowWithVector], datasetCount: Long): HS_FkNNModel = {
+    val rand = new XORShiftRandom($(seed))
+
+    val sampled = data.sample(withReplacement = false, $(topTreeSize).toDouble / datasetCount, rand.nextLong()).collect()
     val topTree = MetricTree.build(sampled, $(topTreeLeafSize), rand.nextLong())
-    //build partitioner using top-level tree
     val part = new HS_FkNNPartitioner(topTree)
     val repartitioned = new ShuffledRDD[RowWithVector, Null, Null](data.map(v => (v, null)), part).keys
 
@@ -345,42 +351,6 @@ class HS_FkNN(override val uid: String) extends Estimator[HS_FkNNModel] with HS_
       (partitionId, itr) =>
         val rand = new XORShiftRandom(byteswap64($(seed) ^ partitionId))
         val childTree = HybridTree.build(itr.toIndexedSeq, $(subTreeLeafSize), tau, $(balanceThreshold), rand.nextLong())
-        Iterator(childTree)
-    }.persist(StorageLevel.MEMORY_AND_DISK)
-    trees.count()
-
-    val model = new HS_FkNNModel(uid, trees.context.broadcast(topTree), trees).setParent(this)
-    copyValues(model).setBufferSize(tau)
-  }
-
-  def fitFuzzy(dataset: Dataset[_]): HS_FkNNModel = {
-
-    val rand = new XORShiftRandom($(seed))
-    //prepare data for model estimation
-    val data = dataset.toDF().rdd.map(row => new RowWithVector(row.getAs[Vector](0), Row(row.getAs[Vector](1))))
-
-    //sample data to build top-level tree
-    val sampled = data.sample(withReplacement = false, $(topTreeSize).toDouble / dataset.count(), rand.nextLong()).collect()
-    val topTree = MetricTree.build(sampled, $(topTreeLeafSize), rand.nextLong())
-    //build partitioner using top-level tree
-    val part = new HS_FkNNPartitioner(topTree)
-    //noinspection ScalaStyle
-    val repartitioned = new ShuffledRDD[RowWithVector, Null, Null](data.map(v => (v, null)), part).keys
-
-    val tau =
-      if ($(balanceThreshold) > 0 && $(bufferSize) < 0) {
-        HS_FkNN.estimateTau(data, $(bufferSizeSampleSizes), rand.nextLong())
-      } else {
-        math.max(0, $(bufferSize))
-      }
-    logInfo("Tau is: " + tau)
-
-    val trees = repartitioned.mapPartitionsWithIndex {
-      (partitionId, itr) =>
-        val rand = new XORShiftRandom(byteswap64($(seed) ^ partitionId))
-        val childTree =
-          HybridTree.build(itr.toIndexedSeq, $(subTreeLeafSize), tau, $(balanceThreshold), rand.nextLong())
-
         Iterator(childTree)
     }.persist(StorageLevel.MEMORY_AND_DISK)
     trees.count()

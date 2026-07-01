@@ -168,14 +168,20 @@ class HS_FkNNClassificationModel private[ml] (
     dataset.toDF().rdd.zipWithIndex().map { case (row, i) => (i, row) }
       .leftOuterJoin(transform(dataset, topTree, subTrees).map {
         case (id, membershipDistance) =>
-          val values = new ArrayBuffer[Any]
+          if (membershipDistance.isEmpty) {
+            throw new SparkException(
+              s"No neighbors found for instance $id. Consider increasing k or bufferSize.")
+          }
           val prediction = membership2Prediction(membershipDistance)
           (id, prediction)
       })
       .map {
         case (i, (row, values)) =>
           val label = row.getDouble(0)
-          val prediction = values.get
+          val prediction = values.getOrElse(
+            throw new SparkException(
+              s"No prediction produced for instance at index $i. " +
+              "This may indicate that the instance had no neighbors in the model."))
           (label, prediction)
       }
   }
@@ -194,11 +200,20 @@ class HS_FkNNClassificationModel private[ml] (
         .leftOuterJoin(
           transform(dataset, topTree, subTrees).map {
             case (id, labelsDists) =>
+              if (labelsDists.isEmpty) {
+                throw new SparkException(
+                  s"No neighbors found for instance $id during membership computation.")
+              }
               val (labels, _) = labelsDists.unzip
               val vector = new Array[Double](numClasses)
               var i = 0
               while (i < labels.length) {
-                vector(labels(i).getDouble(0).toInt) += getWeight(labels(i))
+                val labelIdx = labels(i).getDouble(0).toInt
+                if (labelIdx < 0 || labelIdx >= numClasses) {
+                  throw new SparkException(
+                    s"Label index $labelIdx out of bounds [0, $numClasses) for instance $id.")
+                }
+                vector(labelIdx) += getWeight(labels(i))
                 i += 1
               }
               val rawPrediction = Vectors.dense(vector)
@@ -213,8 +228,23 @@ class HS_FkNNClassificationModel private[ml] (
         .map {
           case (i, (row, values)) =>
             val label = row.getDouble(0)
-            val rawPredictionAny = values.get.toArray
-            val rawPrediction = rawPredictionAny(0).toString().drop(1).dropRight(1).split(",").map { x => x.toDouble }
+            val rawPredictionAny = values.getOrElse(
+              throw new SparkException(
+                s"No membership prediction produced for instance at index $i. " +
+                "This may indicate the instance had no neighbors in the model.")).toArray
+            if (rawPredictionAny.isEmpty) {
+              throw new SparkException(
+                s"Empty prediction values for instance at index $i. " +
+                "Ensure rawPredictionCol is set.")
+            }
+            val rawPredictionStr = rawPredictionAny(0).toString()
+            val rawPrediction = try {
+              rawPredictionStr.drop(1).dropRight(1).split(",").map { x => x.toDouble }
+            } catch {
+              case e: NumberFormatException =>
+                throw new SparkException(
+                  s"Cannot parse raw prediction values for instance at index $i: '$rawPredictionStr'.", e)
+            }
 
             val membership: ArrayBuffer[Any] = raw2membership(rawPrediction, label)
             Row.fromSeq(row.toSeq ++ membership)
@@ -251,20 +281,43 @@ class HS_FkNNClassificationModel private[ml] (
   }
 
   def membership2Prediction[T](membershipDistance: Array[(Row, Double)]): Double = {
-    val numClass = membershipDistance(0)._1.getAs[Vector](0).size
+    if (membershipDistance.isEmpty) {
+      throw new SparkException(
+        "Cannot compute prediction from empty membership-distance array. No neighbors were found.")
+    }
+    val membershipVector = membershipDistance(0)._1.getAs[Vector](0)
+    if (membershipVector == null) {
+      throw new SparkException(
+        "Null membership vector encountered in first neighbor row.")
+    }
+    val numClass = membershipVector.size
+    if (numClass == 0) {
+      throw new SparkException(
+        "Membership vector has size 0. The model may not have been trained properly.")
+    }
     var predictComput: Array[Double] = new Array[Double](numClass)
 
+    val neighborsToUse = math.min(getK, membershipDistance.length)
     for (i <- 0 until numClass) {
       predictComput(i) = 0
-      var dist_acu = 0.0 //1 / dist  
+      var dist_acu = 0.0
       var dist = 0.0
-      for (j <- 0 until getK) {
-        dist = 1.0 / (membershipDistance(j)._2 * membershipDistance(j)._2)
+      for (j <- 0 until neighborsToUse) {
+        val squaredDist = membershipDistance(j)._2 * membershipDistance(j)._2
+        if (squaredDist == 0.0) {
+          // Exact match: assign full weight to this neighbor
+          dist = Double.MaxValue / neighborsToUse
+        } else {
+          dist = 1.0 / squaredDist
+        }
         dist_acu = dist_acu + dist
-        predictComput(i) = predictComput(i) + (membershipDistance(j)._1.getAs[Vector](0)(i) * dist) // i - 1 because sample(0) is the distance
+        predictComput(i) = predictComput(i) + (membershipDistance(j)._1.getAs[Vector](0)(i) * dist)
       }
-      predictComput(i) = predictComput(i) / dist_acu
-
+      if (dist_acu == 0.0) {
+        predictComput(i) = 0.0
+      } else {
+        predictComput(i) = predictComput(i) / dist_acu
+      }
     }
 
     var max: Double = 0f

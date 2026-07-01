@@ -25,9 +25,12 @@ object runHS_FkNN extends Serializable {
 
     var logger = Logger.getLogger(this.getClass())
 
-    if (arg.length < 6) {
+    if (arg.length < 7) {
       logger.error("=> wrong parameters number")
-      System.err.println("Parameters \n\t<path-to-header>\n\t<path-to-train>\n\t<path-to-test>\n\t<number-of-neighbors>\n\t<number-of-partition>\n\t<satege = ''GAHS-Memb'' or ''LHS-Memb'' or ''classification''>\n\t<path-to-output>")
+      System.err.println("Parameters (7 required, got " + arg.length + "):\n" +
+        "\t<path-to-header>\n\t<path-to-train>\n\t<path-to-test>\n" +
+        "\t<number-of-neighbors>\n\t<number-of-partition>\n" +
+        "\t<stage = 'GAHS-Memb' or 'LHS-Memb' or 'classification'>\n\t<path-to-output>")
       System.exit(1)
     }
 
@@ -35,8 +38,28 @@ object runHS_FkNN extends Serializable {
     val pathHeader = arg(0)
     val pathTrain = arg(1)
     val pathTest = arg(2)
-    val K = arg(3).toInt
-    val numPartition = arg(4).toInt
+    val K = try {
+      val v = arg(3).toInt
+      if (v <= 0) throw new IllegalArgumentException(s"K must be positive, got: $v")
+      v
+    } catch {
+      case e: NumberFormatException =>
+        logger.error(s"=> Invalid number-of-neighbors parameter: '${arg(3)}'. Must be a positive integer.")
+        System.err.println(s"Error: '${arg(3)}' is not a valid integer for number-of-neighbors.")
+        System.exit(1)
+        0 // unreachable, satisfies compiler
+    }
+    val numPartition = try {
+      val v = arg(4).toInt
+      if (v <= 0) throw new IllegalArgumentException(s"numPartition must be positive, got: $v")
+      v
+    } catch {
+      case e: NumberFormatException =>
+        logger.error(s"=> Invalid number-of-partition parameter: '${arg(4)}'. Must be a positive integer.")
+        System.err.println(s"Error: '${arg(4)}' is not a valid integer for number-of-partition.")
+        System.exit(1)
+        0 // unreachable, satisfies compiler
+    }
     val stage = arg(5)
     val pathOutput = arg(6)
 

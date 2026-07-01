@@ -6,6 +6,13 @@ import scala.collection.mutable.ArrayBuffer
 
 
 class LHS_FkNN(train: RDD[LabeledPoint], k: Int, distanceType: Int, numClass: Int, numFeatures: Int, numPartitionMap: Int) extends Serializable {
+
+  require(train != null, "Training RDD must not be null.")
+  require(k > 0, s"k must be positive, got: $k.")
+  require(numClass > 0, s"numClass must be positive, got: $numClass.")
+  require(numFeatures > 0, s"numFeatures must be positive, got: $numFeatures.")
+  require(numPartitionMap > 0, s"numPartitionMap must be positive, got: $numPartitionMap.")
+
   //Trainning set with membership
   var trainFuzzified: RDD[Array[Double]] = null
 
@@ -34,6 +41,10 @@ class LHS_FkNN(train: RDD[LabeledPoint], k: Int, distanceType: Int, numClass: In
    * @param neighs The k nearest neighbors.
    */
   def fuzzify(sample: LabeledPoint, neighs: Array[Array[Float]]): Array[Double] = {
+    if (neighs == null || neighs.length < k) {
+      throw new IllegalArgumentException(
+        s"Expected $k neighbors but got ${if (neighs == null) "null" else neighs.length.toString}.")
+    }
     val instance = sample.features.toArray
     val label = sample.label
     val size = instance.length
@@ -43,8 +54,14 @@ class LHS_FkNN(train: RDD[LabeledPoint], k: Int, distanceType: Int, numClass: In
     var membership = new Array[Double](numClass)
     for (i <- 0 until numClass)
       membership(i) = 0
-    for (j <- 0 until k)
-      membership(neighs(j)(1).toInt) = membership(neighs(j)(1).toInt) + 1
+    for (j <- 0 until k) {
+      val classIdx = neighs(j)(1).toInt
+      if (classIdx < 0 || classIdx >= numClass) {
+        throw new RuntimeException(
+          s"Neighbor $j has class label $classIdx which is out of bounds [0, $numClass).")
+      }
+      membership(classIdx) = membership(classIdx) + 1
+    }
 
     // Calculate membership
     for (t <- 0 until numClass)
@@ -85,6 +102,16 @@ class LHS_FkNN(train: RDD[LabeledPoint], k: Int, distanceType: Int, numClass: In
     while (iter.hasNext)
       train.append(iter.next)
     val size = train.length
+
+    if (size == 0) {
+      return Iterator.empty
+    }
+
+    if (size < k) {
+      throw new RuntimeException(
+        s"Partition has only $size instances but k=$k neighbors are required. " +
+        "Consider reducing k or increasing the number of partitions.")
+    }
 
     var knnMemb = new KNN(train, k, Distance.Euclidean, numClass)
 

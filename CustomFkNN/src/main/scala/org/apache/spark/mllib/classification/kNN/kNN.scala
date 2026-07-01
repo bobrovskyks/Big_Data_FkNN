@@ -7,7 +7,19 @@ import scala.collection.mutable.ArrayBuffer
 
 class KNN(val train: ArrayBuffer[LabeledPoint], val k: Int, val distanceType: Distance.Value, val numClass: Int) {
 
+  require(train != null && train.nonEmpty,
+    "Training set must be non-null and non-empty.")
+  require(k > 0,
+    s"k must be positive, got: $k.")
+  require(k <= train.length,
+    s"k ($k) cannot exceed training set size (${train.length}).")
+  require(numClass > 0,
+    s"numClass must be positive, got: $numClass.")
+
   def neighbors(x: Vector): Array[Array[Float]] = {
+    if (x == null) {
+      throw new IllegalArgumentException("Input vector x must not be null.")
+    }
     var nearest = Array.fill(k)(-1)
     var distA = Array.fill(k)(0.0f)
     val size = train.length
@@ -36,6 +48,12 @@ class KNN(val train: ArrayBuffer[LabeledPoint], val k: Int, val distanceType: Di
     for (i <- 0 until k) {
       out(i) = new Array[Float](2)
       out(i)(0) = distA(i)
+      if (nearest(i) == -1) {
+        throw new RuntimeException(
+          s"Could not find $k neighbors for the given instance. " +
+          s"Only ${nearest.count(_ >= 0)} non-zero-distance neighbors found. " +
+          "This may occur when the training set contains many duplicate points.")
+      }
       out(i)(1) = train(nearest(i)).label.toFloat
     }
 
@@ -58,7 +76,11 @@ object Distance extends Enumeration {
    * @param y instance y
    * @param distanceType type of the distance used (Distance.Euclidean or Distance.Manhattan)
    */
-  def apply(x: Vector, y: Vector, distanceType: Distance.Value) = {
+  def apply(x: Vector, y: Vector, distanceType: Distance.Value): Float = {
+    if (x.size != y.size) {
+      throw new IllegalArgumentException(
+        s"Vector dimensions do not match: x.size=${x.size}, y.size=${y.size}.")
+    }
     distanceType match {
       case Euclidean => euclidean(x, y)
       case Manhattan => manhattan(x, y)

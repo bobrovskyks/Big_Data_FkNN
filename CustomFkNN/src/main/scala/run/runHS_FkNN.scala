@@ -13,9 +13,9 @@ import org.apache.spark.sql.Row
 import org.apache.spark.sql.types.StructType
 import org.apache.spark.sql.types._
 import scala.collection.mutable.ArrayBuffer
-import scala.collection.mutable.ListBuffer
 import org.apache.log4j.Logger
 import utils.keel.KeelParser
+import utils.shared.ReportWriter
 
 object runHS_FkNN extends Serializable {
 
@@ -89,11 +89,7 @@ object runHS_FkNN extends Serializable {
       timeMemberEnd = System.nanoTime
 
       // Write the output
-      var writerReport = new ListBuffer[String]
-      writerReport += "***Report.txt ==> Contain: Confusion Matrix; Precision; Total Runtime***\n"
-      writerReport += "@MembershipRuntime\n" + (timeMemberEnd - timeMemberBeg) / 1e9
-      val Report = sc.parallelize(writerReport, 1)
-      Report.saveAsTextFile(pathOutput + "/Report.txt")
+      ReportWriter.writeMembershipReport(sc, pathOutput, timeMemberEnd - timeMemberBeg)
       trainWithMembership.rdd.map(line => line.toString).coalesce(1, true)saveAsTextFile(pathTrain.replace("tra.data", "tra-GAHS-Memb-map" + numPartition + "k" + K + ".data"))
 
     } else if (stage == "LHS-Memb"){
@@ -109,11 +105,7 @@ object runHS_FkNN extends Serializable {
       timeMemberEnd = System.nanoTime
 
       // Write the output
-      var writerReport = new ListBuffer[String]
-      writerReport += "***Report.txt ==> Contain: Confusion Matrix; Precision; Total Runtime***\n"
-      writerReport += "@MembershipRuntime\n" + (timeMemberEnd - timeMemberBeg) / 1e9
-      val Report = sc.parallelize(writerReport, 1)
-      Report.saveAsTextFile(pathOutput + "/Report.txt")
+      ReportWriter.writeMembershipReport(sc, pathOutput, timeMemberEnd - timeMemberBeg)
       trainWithMembership.map { line =>
         var rawFeatures: Array[Double] = line.dropRight(numClasses)
         var features = "["
@@ -165,14 +157,8 @@ object runHS_FkNN extends Serializable {
       val binaryMetrics = new BinaryClassificationMetrics(labelAndPredicted)
       val AUC = binaryMetrics.areaUnderROC.toString()
 
-      var writerReport = new ListBuffer[String]
-      writerReport += "***Report.txt ==> Contain: Confusion Matrix; Precision; Total Runtime***\n"
-      writerReport += "@ConfusionMatrix\n" + cm
-      writerReport += "\n@Accuracy\n" + accuracy
-      writerReport += "\n@AUC\n" + AUC
-      writerReport += "\n@PredictionRuntime\n" + (timePredictEnd - timeMemberBeg) / 1e9
-      val Report = sc.parallelize(writerReport, 1)
-      Report.saveAsTextFile(pathOutput + "/Report.txt")
+      ReportWriter.writeClassificationReport(
+        sc, pathOutput, cm.toString, accuracy, AUC, timePredictEnd - timeMemberBeg)
     }else{
       logger.error("=> wrong parameter stage:")
       System.err.println("Options: GAHS-Memb or LHS-Memb or classification")
